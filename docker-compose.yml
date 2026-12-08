@@ -1,57 +1,129 @@
 services:
-  # ───── SERVICE 1 : la base de données ─────
-  db:
-    # Image officielle téléchargée (version 16, légère)
+
+  # ═════════ BASES DE DONNÉES (une par service) ═════════
+
+  auth-db:
     image: postgres:16-alpine
     environment:
-      # ${...} est remplacé par la valeur lue dans le fichier .env
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      # Nom de la base créée au premier démarrage
-      POSTGRES_DB: library
+      POSTGRES_DB: auth_db
     volumes:
-      # Volume nommé : les données survivent à l'arrêt du conteneur
-      - pg_data:/var/lib/postgresql/data
-      # Notre fichier SQL est placé dans le dossier magique d'initialisation.
-      # ":ro" = lecture seule. Il n'est exécuté QUE si le volume est vide.
-      - ./backend/db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
-    # Test de santé : la base est-elle prête à répondre ?
-    # "$${...}" : le double $ empêche Compose de remplacer la variable lui-même ;
-    # c'est le conteneur qui la lira.
+      - auth_data:/var/lib/postgresql/data
+      # Chaque base ne reçoit QUE son propre fichier init.sql
+      - ./services/auth-service/db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d library"]
-      interval: 5s # on teste toutes les 5 secondes
-      timeout: 5s # chaque test a 5 secondes pour répondre
-      retries: 10 # après 10 échecs, le service est déclaré en panne
-
-  # ───── SERVICE 2 : notre API ─────
-  backend:
-    # Construire l'image avec le Dockerfile du dossier ./backend
-    build: ./backend
-    ports:
-      # "port de votre machine : port du conteneur" -> http://localhost:3000
-      - "3000:3000"
-    environment:
-      PORT: 3000
-      # Adresse de la base. Entre conteneurs, on utilise le NOM du service ("db"),
-      # pas "localhost" (qui désignerait le conteneur backend lui-même).
-      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/library
-      JWT_SECRET: ${JWT_SECRET}
-      ADMIN_EMAIL: ${ADMIN_EMAIL}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
-      # Adresse du frontend autorisée par CORS
-      CORS_ORIGIN: http://localhost:5173
-    # Ne démarrer le backend qu'une fois la base déclarée "healthy"
-    depends_on:
-      db:
-        condition: service_healthy
-    # Test de santé : appelle /api/health et réussit (0) ou échoue (1)
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d auth_db"]
       interval: 5s
       timeout: 5s
       retries: 10
 
-# Déclaration du volume utilisé par la base
+  book-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: book_db
+    volumes:
+      - book_data:/var/lib/postgresql/data
+      - ./services/book-service/db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d book_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  loan-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: loan_db
+    volumes:
+      - loan_data:/var/lib/postgresql/data
+      - ./services/loan-service/db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d loan_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ═════════ LES SERVICES ═════════
+  # Aucun "ports:" ici : les services ne sont PAS joignables depuis votre ordinateur.
+  # Seule la passerelle l'est. Entre eux, ils se parlent par leur nom.
+
+  auth-service:
+    build: ./services/auth-service
+    environment:
+      PORT: 3001
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@auth-db:5432/auth_db
+      JWT_SECRET: ${JWT_SECRET}
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      CORS_ORIGIN: http://localhost:5173
+    depends_on:
+      auth-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3001/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  book-service:
+    build: ./services/book-service
+    environment:
+      PORT: 3002
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@book-db:5432/book_db
+      JWT_SECRET: ${JWT_SECRET}
+      CORS_ORIGIN: http://localhost:5173
+    depends_on:
+      book-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3002/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  loan-service:
+    build: ./services/loan-service
+    environment:
+      PORT: 3003
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@loan-db:5432/loan_db
+      JWT_SECRET: ${JWT_SECRET}
+      # Adresse du service des livres, sur le réseau interne de Docker
+      BOOK_SERVICE_URL: http://book-service:3002
+      CORS_ORIGIN: http://localhost:5173
+    depends_on:
+      loan-db:
+        condition: service_healthy
+      book-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3003/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ═════════ LA PASSERELLE (la seule porte d'entrée) ═════════
+
+  gateway:
+    image: nginx:alpine
+    ports:
+      # http://localhost:3000 -> port 80 du conteneur nginx
+      - "3000:80"
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      auth-service:
+        condition: service_healthy
+      book-service:
+        condition: service_healthy
+      loan-service:
+        condition: service_healthy
+
 volumes:
-  pg_data:
+  auth_data:
+  book_data:
+  loan_data:
